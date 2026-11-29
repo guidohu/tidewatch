@@ -66,8 +66,16 @@ class TideWatchBackground extends System.ServiceDelegate {
 
         mApiKey = Application.Properties.getValue("StormglassApiKey") as String?;
 
+        // Prefer the coordinates the foreground handed over via Storage: properties
+        // read here can be stale after a settings change. Fall back to the properties
+        // until the foreground has run once with this version.
         var gpsLat = Application.Properties.getValue("GpsLat") as $.Toybox.Application.Properties.ValueType;
         var gpsLon = Application.Properties.getValue("GpsLon") as $.Toybox.Application.Properties.ValueType;
+        var targetLocation = AppStorageBG.getTargetLocation();
+        if (targetLocation != null && targetLocation.size() == 2) {
+            gpsLat = targetLocation[0];
+            gpsLon = targetLocation[1];
+        }
 
         if (LocationUtilsBG.isLocationSetAndValid(gpsLat, gpsLon)) {
             mTargetLat = LocationUtilsBG.getAsFloat(gpsLat);

@@ -126,8 +126,10 @@ class TideWatchView extends WatchUi.WatchFace {
         var disableAlwaysOnScreenVal = Application.loadResource(Rez.Strings.DisableAlwaysOnScreen) as String;
         mDisableAlwaysOnScreen = disableAlwaysOnScreenVal.equals("true");
 
-        mLastGpsLat = Application.Properties.getValue("GpsLat");
-        mLastGpsLon = Application.Properties.getValue("GpsLon");
+        var location = readLocation();
+        mLastGpsLat = location[0];
+        mLastGpsLon = location[1];
+        AppStorage.setTargetLocation(mLastGpsLat, mLastGpsLon);
         mLastDatum = Application.Properties.getValue("TideDatum");
         var apiKeyVal = Application.Properties.getValue("StormglassApiKey");
         mLastApiKey = (apiKeyVal instanceof String) ? apiKeyVal as String : "";
@@ -385,7 +387,8 @@ class TideWatchView extends WatchUi.WatchFace {
             mcWaveData = AppStorage.getWaveData();
             mcTideUnitApi = AppStorage.getTideUnitApi();
             mcSwellUnitApi = AppStorage.getSwellUnitApi();
-            mcSpotName = AppStorage.getSpotName();
+            var spotName = AppStorage.getSpotName();
+            mcSpotName = (spotName != null) ? LocationUtils.sanitizeSpotName(spotName) : null;
             mSyncError = AppStorage.getSyncError();
             mErrorAt = AppStorage.getErrorAt();
             mWeatherError = AppStorage.getWeatherError();
@@ -1382,6 +1385,23 @@ class TideWatchView extends WatchUi.WatchFace {
     }
 
     /**
+     * Reads the configured location from the properties as sanitized floats.
+     * Invalid or missing coordinates fall back to 0.0 (treated as "not set").
+     * @return [lat, lon]
+     */
+    function readLocation() as Array<Float> {
+        var lat = LocationUtils.getAsFloat(Application.Properties.getValue("GpsLat"));
+        var lon = LocationUtils.getAsFloat(Application.Properties.getValue("GpsLon"));
+        if (!LocationUtils.isValidLatitude(lat)) {
+            lat = 0.0;
+        }
+        if (!LocationUtils.isValidLongitude(lon)) {
+            lon = 0.0;
+        }
+        return [lat, lon] as Array<Float>;
+    }
+
+    /**
      * Migrates settings stored as legacy Strings.
      */
     function migrateSettings() as Void {
@@ -1430,18 +1450,27 @@ class TideWatchView extends WatchUi.WatchFace {
 
     /**
      * Instantiates or destroys the KiezelPay Core controller based on settings.
+     * Once a purchase has been confirmed, the result is persisted to storage and
+     * KiezelPay is never consulted again (see AppStorage.getIsPurchased): some users
+     * saw isLicensed() flip back to false after a while and get re-prompted to pay
+     * for an app they already own.
      */
     function initializeKPay(enableKPay as Boolean) as Boolean {
         var kpayChanged = false;
-        if (enableKPay) {
+        if (enableKPay && !AppStorage.getIsPurchased()) {
             var kpayInstance = kpay;
             if (kpayInstance == null) {
                 kpayInstance = new KPay.Core(getKPayConfig());
                 kpay = kpayInstance;
                 kpayChanged = true;
             }
-            System.println("KiezelPay isLicensed: " + kpayInstance.isLicensed());
-            if (!kpayInstance.isLicensed()) {
+            var isLicensed = kpayInstance.isLicensed();
+            System.println("KiezelPay isLicensed: " + isLicensed);
+            if (isLicensed) {
+                AppStorage.setIsPurchased(true);
+                kpay = null;
+                kpayChanged = true;
+            } else {
                 kpayInstance.startPurchase();
             }
         } else {
@@ -1492,6 +1521,7 @@ class TideWatchView extends WatchUi.WatchFace {
 
         mLastGpsLat = gpsLat;
         mLastGpsLon = gpsLon;
+        AppStorage.setTargetLocation(gpsLat, gpsLon);
         mLastDatum = curDatum;
         mLastApiKey = curApiKey;
 
@@ -1512,16 +1542,26 @@ class TideWatchView extends WatchUi.WatchFace {
         logMemoryUsage();
         
         if (kpay != null && data instanceof Dictionary) {
-            kpay.onBackgroundData(data as Dictionary);
+            var kpayInstance = kpay as KPay.Core;
+            kpayInstance.onBackgroundData(data as Dictionary);
 
             var event = data.get("kpay_event");
             if (event instanceof Dictionary) {
                 var kpayStatus = event.get("status");
                 System.println("KiezelPay background event status: " + kpayStatus);
             }
-            System.println("KiezelPay isLicensed after sync: " + kpay.isLicensed());
+            var isLicensed = kpayInstance.isLicensed();
+            System.println("KiezelPay isLicensed after sync: " + isLicensed);
 
-            var response = (data as Dictionary)[(kpay as KPay.Core).extraResponseKey];
+            var response = (data as Dictionary)[kpayInstance.extraResponseKey];
+
+            if (isLicensed) {
+                // Purchase confirmed via background sync: persist it and drop the
+                // KiezelPay instance so we stop calling it from here on.
+                AppStorage.setIsPurchased(true);
+                kpay = null;
+            }
+
             if (response instanceof Boolean && response as Boolean) {
                 AppStorage.setDataUpdatedAt(Time.now().value());
                 WatchUi.requestUpdate();
